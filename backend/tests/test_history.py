@@ -1,5 +1,6 @@
 import io
-from dataclasses import replace
+import json
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 
 import pytest
@@ -139,12 +140,16 @@ def test_clearing_an_unknown_history_does_nothing(history):
 
 def test_histories_are_encrypted_on_disk(history):
     """NFR-01: no result is readable from the file on disk."""
-    history_id, _ = history.record(None, entry())
+    recorded_entry = entry()
+    history_id, _ = history.record(None, recorded_entry)
 
     on_disk = (history.root / f"{history_id}.json").read_bytes()
 
-    assert b"ats_score" not in on_disk
-    assert b"sql" not in on_disk.lower()
+    # Random ciphertext can contain short words by chance; verify encryption
+    # by requiring decryption before the stored results can be read as JSON.
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(on_disk)
+    assert json.loads(history._fernet.decrypt(on_disk)) == [asdict(recorded_entry)]
 
 
 def test_history_files_are_readable_only_by_the_server_user(history):
