@@ -15,5 +15,8 @@ Initial release of HireLens, a resume analyzer for job candidates.
 - An explainable hiring-chance estimate and improvement suggestions ranked by their estimated impact.
 - Downloadable PDF analysis reports.
 - Previous analysis results and comparisons between resume revisions, with an option to clear history.
+- Email and password accounts, candidate profiles, and account-linked history across devices.
+- Optional Google sign-in when OAuth credentials are configured.
+- Home, Check, History, Profile, and Login pages using the HireLens dark theme.
 
 [1.0.0]: https://github.com/UlugbekBaxtiyorov/hire-lens/releases/tag/v1.0.0
