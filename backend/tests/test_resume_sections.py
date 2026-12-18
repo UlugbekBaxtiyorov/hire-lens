@@ -37,3 +37,13 @@ def test_sections_of_an_unknown_resume_are_not_found(client):
     response = client.get(f"/api/resumes/{'0' * 32}/sections")
 
     assert response.status_code == 404
+
+
+def test_inline_headings_work_through_the_api(client, tmp_path):
+    resume_id = upload_docx(client, tmp_path, [
+        "Skills — C, Python", "Technical Skills - SQL", "Education：BSc Computer Science",
+    ])
+    response = client.get(f"/api/resumes/{resume_id}/sections")
+    assert response.status_code == 200
+    found = {section["name"]: section["text"] for section in response.json()["sections"]}
+    assert found == {"skills": "C, Python\nSQL", "education": "BSc Computer Science"}

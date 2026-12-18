@@ -1,3 +1,5 @@
+import pytest
+
 from app.sections import detect_sections
 
 STANDARD_RESUME = """Jane Doe
@@ -84,6 +86,29 @@ def test_a_heading_can_share_its_line_with_the_first_entry():
     result = detect_sections("Skills: Python, SQL\nExcel")
 
     assert texts(result) == {"skills": "Python, SQL\nExcel"}
+
+
+@pytest.mark.parametrize("heading", [
+    "Skills — Python, SQL", "Technical Skills - Python, SQL",
+    "Skills：Python, SQL", "Skills – Python, SQL",
+])
+def test_inline_heading_separators_preserve_the_content(heading):
+    result = detect_sections(heading + "\nC++, C#, Node.js")
+    assert texts(result) == {"skills": "Python, SQL\nC++, C#, Node.js"}
+
+
+@pytest.mark.parametrize("line", [
+    "I gained skills — Python and SQL", "Skills-based development",
+    "Technical Skills-Python", "Experience with Python - team projects",
+])
+def test_separator_rules_do_not_split_sentences_or_hyphenated_words(line):
+    result = detect_sections("Summary\n" + line)
+    assert texts(result) == {"summary": line}
+
+
+def test_empty_and_repeated_inline_sections_keep_existing_behavior():
+    result = detect_sections("Skills：\nEducation — BSc Computer Science\nSkills - Python\nSkills：SQL")
+    assert texts(result) == {"education": "BSc Computer Science", "skills": "Python\nSQL"}
 
 
 def test_headings_with_bullets_and_ampersands_are_recognised():
