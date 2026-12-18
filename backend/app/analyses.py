@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from app.analysis_jobs import AnalysisError, AnalysisJob, AnalysisJobs, JobNotFound, get_jobs
 from app.ats_score import MAX_SCORE
 from app.errors import CodedError
-from app.extraction import UnreadableResume, extract_text
+from app.extraction import UnreadableResume, extract_resume
 from app.keywords import explain_match
 from app.resumes import (
     DeductionOut,
@@ -58,6 +58,7 @@ class AnalysisResultOut(BaseModel):
     keyword_match: ResumeKeywordMatch | None
     hiring_chance: ResumeHiringChance
     suggestions: ResumeSuggestions
+    used_ocr: bool = False
 
 
 class AnalysisJobOut(BaseModel):
@@ -97,12 +98,16 @@ def start_analysis(
 
 @router.get("/api/analyses/{job_id}")
 def get_analysis(
-    job_id: str, jobs: Annotated[AnalysisJobs, Depends(get_jobs)]
+    job_id: str, jobs: Annotated[AnalysisJobs, Depends(get_jobs)],
+    storage: Annotated[ResumeStorage, Depends(get_storage)],
 ) -> AnalysisJobOut:
     """How far an analysis has got, and its results once it is done."""
     try:
-        return job_out(jobs.get(job_id))
-    except JobNotFound:
+        job = jobs.get(job_id)
+        storage.get(job.resume_id)
+        return job_out(job)
+    except (JobNotFound, ResumeNotFound):
+        jobs.forget(job_id)
         raise CodedError(
             status.HTTP_404_NOT_FOUND, "analysis_not_found", ANALYSIS_NOT_FOUND
         ) from None
@@ -134,6 +139,7 @@ def _result_out(job: AnalysisJob) -> AnalysisResultOut:
     resume_id = job.resume_id
     keyword_match = result.keyword_match
     return AnalysisResultOut(
+        used_ocr=result.used_ocr,
         sections=ResumeSectionsOut(
             id=resume_id,
             sections=[
@@ -197,7 +203,7 @@ def _result_out(job: AnalysisJob) -> AnalysisResultOut:
     )
 
 
-def _load(storage: ResumeStorage, stored: StoredResume) -> tuple[bytes, str, str]:
+def _load(storage: ResumeStorage, stored: StoredResume) -> tuple[bytes, str, str, bool]:
     """The parsing step: decrypt the resume and pull its text out."""
     try:
         data = storage.read_bytes(stored)
@@ -205,7 +211,7 @@ def _load(storage: ResumeStorage, stored: StoredResume) -> tuple[bytes, str, str
         # Deleted (DP-29) or saved with another key since the job started.
         raise AnalysisError("resume_not_found", RESUME_NOT_FOUND) from None
     try:
-        text = extract_text(data, stored.file_type)
+        extracted = extract_resume(data, stored.file_type)
     except UnreadableResume as error:
         raise AnalysisError("resume_unreadable", str(error)) from None
-    return data, stored.file_type, text
+    return data, stored.file_type, extracted.text, extracted.used_ocr

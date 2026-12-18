@@ -93,3 +93,18 @@ def test_timeout_kills_the_worker_and_returns_a_clear_error(monkeypatch):
     with pytest.raises(ocr.OcrError, match="took too long"):
         ocr.read_scanned_pdf(b"synthetic input")
     assert workers[0].poll() is not None
+
+
+@has_tesseract
+def test_scanned_resume_analysis_reports_ocr_and_is_persisted(client, jobs):
+    path = FIXTURES / "scanned-resume.pdf"
+    uploaded = client.post("/api/resumes", files={"file": (path.name, path.read_bytes())}).json()
+    started = client.post(f"/api/resumes/{uploaded['id']}/analysis", json={"job_description": "C, R and Python"})
+    assert started.status_code == 202
+    job = jobs.wait(started.json()["id"], timeout=30)
+    assert job.status == "done"
+    result = client.get(f"/api/analyses/{job.id}").json()["result"]
+    assert result["used_ocr"] is True
+    assert result["keyword_match"]["percentage"] == 100
+    assert result["sections"]["missing"] == []
+    assert any(d["code"] == "images" for d in result["ats_score"]["deductions"])

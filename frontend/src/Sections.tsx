@@ -32,10 +32,13 @@ type SectionsState =
   | { status: 'done'; result: ResumeSections }
   | { status: 'error'; message: string }
 
-export function Sections({ resume }: { resume: UploadedResume }) {
-  const [state, setState] = useState<SectionsState>({ status: 'loading' })
+export function Sections({ resume, result: savedResult }: { resume: UploadedResume; result?: ResumeSections }) {
+  const [loadedState, setState] = useState<SectionsState>({ status: 'loading' })
+
+  const state: SectionsState = savedResult ? { status: 'done', result: savedResult } : loadedState
 
   useEffect(() => {
+    if (savedResult) return
     const controller = new AbortController()
     getResumeSections(resume.id, controller.signal).then(
       (result) => setState({ status: 'done', result }),
@@ -49,7 +52,7 @@ export function Sections({ resume }: { resume: UploadedResume }) {
       },
     )
     return () => controller.abort()
-  }, [resume.id])
+  }, [resume.id, savedResult])
 
   return (
     <section className="mt-8" aria-labelledby="sections-title">

@@ -1,3 +1,4 @@
+import { readActiveAnalysis, saveActiveAnalysis, clearActiveAnalysis } from './activeAnalysis.ts'
 import { useState } from 'react'
 import { Route, Routes, useLocation } from 'react-router'
 import type { UploadedResume } from './api.ts'
@@ -10,10 +11,21 @@ import { Navbar } from './Navbar.tsx'
 import { ProfilePage } from './ProfilePage.tsx'
 
 function App() {
-  // Kept here rather than in HomePage so the results survive a visit to another page.
-  const [resume, setResume] = useState<UploadedResume | null>(null)
-  const [jobDescription, setJobDescription] = useState('')
-  const [consentGiven, setConsentGiven] = useState(false)
+  const [restored] = useState(readActiveAnalysis)
+  const [resume, setResume] = useState<UploadedResume | null>(restored?.resume ?? null)
+  const [jobDescription, setJobDescription] = useState(restored?.jobDescription ?? '')
+  const [consentGiven, setConsentGiven] = useState(restored !== null)
+
+  function changeResume(next: UploadedResume | null) {
+    if (next) saveActiveAnalysis(next, jobDescription, null)
+    else clearActiveAnalysis()
+    setResume(next)
+  }
+
+  function changeJobDescription(value: string) {
+    if (resume) saveActiveAnalysis(resume, value, null)
+    setJobDescription(value)
+  }
   // The landing page is the one page that wants the full width.
   const isLanding = useLocation().pathname === '/'
 
@@ -28,9 +40,9 @@ function App() {
             element={
               <HomePage
                 resume={resume}
-                onResumeChange={setResume}
+                onResumeChange={changeResume}
                 jobDescription={jobDescription}
-                onJobDescriptionChange={setJobDescription}
+                onJobDescriptionChange={changeJobDescription}
                 consentGiven={consentGiven}
                 onConsentChange={setConsentGiven}
               />

@@ -13,13 +13,17 @@ type MatchState =
 type Props = {
   resume: UploadedResume
   jobDescription: string
+  result?: Match | null
 }
 
-export function KeywordMatch({ resume, jobDescription }: Props) {
-  const [state, setState] = useState<MatchState>({ status: 'loading' })
+export function KeywordMatch({ resume, jobDescription, result: savedResult }: Props) {
+  const [loadedState, setState] = useState<MatchState>({ status: 'loading' })
   const hasJobDescription = jobDescription.trim() !== ''
 
+  const state: MatchState = savedResult ? { status: 'done', result: savedResult } : loadedState
+
   useEffect(() => {
+    if (savedResult !== undefined) return
     if (!hasJobDescription) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
@@ -40,7 +44,7 @@ export function KeywordMatch({ resume, jobDescription }: Props) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [resume.id, jobDescription, hasJobDescription])
+  }, [resume.id, jobDescription, hasJobDescription, savedResult])
 
   return (
     <section className="keyword-match" aria-labelledby="keyword-match-title">

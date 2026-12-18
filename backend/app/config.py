@@ -1,6 +1,7 @@
 """Settings for the HireLens API. Override them with environment variables."""
 
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -59,6 +60,8 @@ GOOGLE_CLIENT_SECRET = os.environ.get("HIRELENS_GOOGLE_CLIENT_SECRET", "").strip
 # changes the address or the scheme, so a deployment should set it.
 GOOGLE_REDIRECT_URI = os.environ.get("HIRELENS_GOOGLE_REDIRECT_URI", "").strip()
 
+_key_lock = threading.Lock()
+
 
 @lru_cache
 def get_fernet() -> Fernet:
@@ -66,12 +69,21 @@ def get_fernet() -> Fernet:
 
     Set HIRELENS_ENCRYPTION_KEY in production - generate one once with
     `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
-    and keep that value (losing it makes every resume saved with it
-    undecryptable). Without it, a fresh key is generated for this process
-    only: resumes saved before a restart become unreadable after one. That's
-    an acceptable failure mode here, since every resume is deleted
-    automatically within 24 hours anyway (DP-29), but it does mean a restart
-    quietly loses in-flight resumes, so set a real key before deploying.
+    and keep that value (losing it makes saved data undecryptable). Local
+    development keeps a private key in the ignored storage directory so
+    restarting the backend does not invalidate saved results or resumes.
     """
     key = os.environ.get("HIRELENS_ENCRYPTION_KEY")
-    return Fernet(key.encode() if key else Fernet.generate_key())
+    if key:
+        return Fernet(key.encode())
+    with _key_lock:
+        STORAGE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key_path = STORAGE_DIR / ".encryption.key"
+        try:
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return Fernet(key_path.read_bytes())
+        key_bytes = Fernet.generate_key()
+        with os.fdopen(fd, "wb") as key_file:
+            key_file.write(key_bytes)
+        return Fernet(key_bytes)
