@@ -1,3 +1,5 @@
+import pytest
+
 from app.keywords import MAX_KEYWORDS, KeywordMatch, explain_match, extract_keywords, match_keywords
 
 JOB = (
@@ -31,6 +33,35 @@ def test_symbols_in_technology_names_are_kept():
     keywords = extract_keywords("C++, C#, .NET and Node.js developers")
 
     assert keywords == ["C++", "C#", ".NET", "Node.js", "developers"]
+
+
+def test_single_letter_programming_languages_are_keywords():
+    assert extract_keywords("C and R") == ["C", "R"]
+
+
+@pytest.mark.parametrize("job, resume", [("C", "c"), ("r", "R")])
+def test_single_letter_programming_languages_match_case_insensitively(job, resume):
+    assert match_keywords(resume, job) == KeywordMatch(100, [job], [])
+
+
+def test_single_letter_programming_languages_are_counted_once():
+    assert extract_keywords("C, c, R and r") == ["C", "R"]
+
+
+def test_other_single_letter_tokens_are_still_ignored():
+    assert extract_keywords("A B D I X") == []
+
+
+def test_single_letter_skills_do_not_match_different_technologies():
+    result = match_keywords("React, CSS, C++ and C#", "C and R")
+
+    assert result == KeywordMatch(0, [], ["C", "R"])
+
+
+def test_missing_single_letter_skills_count_towards_the_percentage():
+    result = match_keywords("Python", "C, R and Python")
+
+    assert result == KeywordMatch(33, ["Python"], ["C", "R"])
 
 
 def test_variations_of_a_keyword_are_counted_once():
