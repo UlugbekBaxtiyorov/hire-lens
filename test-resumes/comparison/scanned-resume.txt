@@ -1,0 +1,12 @@
+Alex Example
+alex@example.com
++1 202 555 0142
+Summary
+Software developer building reliable tools with Python and SQL.
+Experience
+Example Company, Software Developer, 2021 to 2025
+Built reporting tools with Python and SQL. Reduced processing time by 30 percent.
+Education
+Bachelor of Science in Computer Science, 2020
+Skills
+Python, SQL, C, R, Git, Docker

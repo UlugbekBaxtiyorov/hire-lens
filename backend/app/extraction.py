@@ -6,11 +6,14 @@ Tracking Systems skip those too, and HireLens reads resumes the way an ATS would
 
 import io
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import pdfplumber
 from docx import Document
 from docx.oxml.ns import qn
+
+from app.ocr import OcrError, read_scanned_pdf
 
 SCANNED_PDF = (
     "We couldn't find any text in this PDF. It's probably a scanned image or a photo. "
@@ -41,11 +44,28 @@ class UnreadableResume(Exception):
     """The file can't be turned into text. The message tells the candidate why."""
 
 
+@dataclass(frozen=True)
+class Extraction:
+    text: str
+    used_ocr: bool = False
+
+
 def extract_text(source: Path | bytes, file_type: str) -> str:
     """source is a file on disk, or raw bytes already decrypted into memory (DP-19)."""
+    return extract_resume(source, file_type).text
+
+
+def extract_resume(source: Path | bytes, file_type: str) -> Extraction:
     data = source.read_bytes() if isinstance(source, Path) else source
+    used_ocr = False
     if file_type == "pdf":
         text, empty_message = _pdf_text(data), SCANNED_PDF
+        if not text.strip():
+            try:
+                text = read_scanned_pdf(data)
+            except OcrError as error:
+                raise UnreadableResume(str(error)) from error
+            used_ocr = bool(text.strip())
     elif file_type == "docx":
         text, empty_message = _docx_text(data), EMPTY_DOCX
     else:
@@ -54,7 +74,7 @@ def extract_text(source: Path | bytes, file_type: str) -> str:
     text = _tidy(text)
     if not text:
         raise UnreadableResume(empty_message)
-    return text
+    return Extraction(text, used_ocr)
 
 
 def _pdf_text(data: bytes) -> str:
