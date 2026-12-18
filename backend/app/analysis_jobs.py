@@ -18,8 +18,8 @@ reported with the "analysis_timeout" error code. Python can't stop a thread
 in the middle of a call, so a step that is already running finishes in the
 background, but its result is thrown away and no later step starts.
 
-Jobs live only in memory and are forgotten JOB_TTL_SECONDS after they finish,
-so a result never outlives the resume it came from (NFR-02).
+The API persists encrypted job snapshots in the database. Finished jobs
+expire after JOB_TTL_SECONDS; unfinished jobs are marked interrupted on restart.
 """
 
 import threading
@@ -28,6 +28,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 from app.ats_score import AtsScore, calculate_ats_score
 from app.config import ANALYSIS_TIMEOUT_SECONDS
@@ -36,6 +37,9 @@ from app.hiring_chance import HiringChance, calculate_hiring_chance
 from app.keywords import KeywordMatch, match_keywords
 from app.sections import ResumeSections, detect_sections
 from app.suggestions import Suggestion, generate_suggestions
+
+if TYPE_CHECKING:
+    from app.analysis_store import AnalysisJobStore
 
 # How long a finished job's result can still be read.
 JOB_TTL_SECONDS = 60 * 60
@@ -57,7 +61,7 @@ TIMEOUT_MESSAGE = (
 FAILED_MESSAGE = "Something went wrong while analyzing your resume. Please try again."
 
 # Reads the stored resume: returns its bytes, its file type and its text.
-ResumeLoader = Callable[[], tuple[bytes, str, str]]
+ResumeLoader = Callable[[], tuple[bytes, str, str] | tuple[bytes, str, str, bool]]
 
 
 class JobNotFound(Exception):
@@ -91,6 +95,7 @@ class AnalysisResult:
     hiring_chance: HiringChance
     # Biggest estimated gain first.
     suggestions: list[Suggestion]
+    used_ocr: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,6 +120,7 @@ class AnalysisJob:
 class _Job:
     job: AnalysisJob
     started_at: float
+    expires_at: float
     finished_at: float | None = None
     timer: threading.Timer | None = None
     values: dict = field(default_factory=dict)
@@ -128,12 +134,16 @@ class AnalysisJobs:
         timeout_seconds: float = ANALYSIS_TIMEOUT_SECONDS,
         ttl_seconds: float = JOB_TTL_SECONDS,
         max_running: int = MAX_RUNNING_JOBS,
+        store: "AnalysisJobStore | None" = None,
     ) -> None:
         self.timeout_seconds = timeout_seconds
         self.ttl_seconds = ttl_seconds
         self._executor = ThreadPoolExecutor(max_running, thread_name_prefix="analysis")
         self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}
+        self._store = store
+        if store is not None:
+            store.recover()
 
     def start(self, resume_id: str, load: ResumeLoader, job_description: str = "") -> AnalysisJob:
         """Start analyzing a resume and return the job, with every step pending."""
@@ -143,7 +153,8 @@ class AnalysisJobs:
             status="running",
             steps=tuple(Step(name, title) for name, title in STEPS),
         )
-        entry = _Job(job, started_at=time.monotonic())
+        entry = _Job(job, started_at=time.monotonic(),
+                     expires_at=time.time() + self.timeout_seconds + self.ttl_seconds)
         # The clock starts now, not when a worker is free: the candidate is
         # already waiting.
         entry.timer = threading.Timer(self.timeout_seconds, self._time_out, (job.id,))
@@ -151,6 +162,7 @@ class AnalysisJobs:
         with self._lock:
             self._forget_old_jobs()
             self._jobs[job.id] = entry
+            self._save(entry)
         entry.timer.start()
         self._executor.submit(self._run, job.id, load, job_description)
         return job
@@ -159,6 +171,8 @@ class AnalysisJobs:
         """The job as it is now."""
         with self._lock:
             self._forget_old_jobs()
+            if self._store is not None:
+                return self._store.get(job_id)
             entry = self._jobs.get(job_id)
             if entry is None:
                 raise JobNotFound(job_id)
@@ -175,6 +189,19 @@ class AnalysisJobs:
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def forget(self, job_id: str) -> None:
+        """Remove a job whose source resume is no longer available."""
+        with self._lock:
+            entry = self._jobs.pop(job_id, None)
+            if entry is not None and entry.timer is not None:
+                entry.timer.cancel()
+            if self._store is not None:
+                self._store.delete(job_id)
+
+    def _save(self, entry: _Job) -> None:
+        if self._store is not None:
+            self._store.save(entry.job, entry.expires_at)
 
     def _run(self, job_id: str, load: ResumeLoader, job_description: str) -> None:
         steps: dict[str, Callable[[dict], None]] = {
@@ -210,6 +237,7 @@ class AnalysisJobs:
             if entry is None or entry.job.status != "running":
                 return None
             entry.job = _with_step(entry.job, name, status="running")
+            self._save(entry)
             return dict(entry.values)
 
     def _end_step(self, job_id: str, name: str, started: float, values: dict) -> bool:
@@ -220,6 +248,7 @@ class AnalysisJobs:
                 return False
             entry.values = values
             entry.job = _with_step(entry.job, name, status="done", duration_ms=_ms_since(started))
+            self._save(entry)
             return True
 
     def _fail(self, job_id: str, name: str, started: float, code: str, message: str) -> None:
@@ -246,6 +275,7 @@ class AnalysisJobs:
                     keyword_match=values["keyword_match"],
                     hiring_chance=values["hiring_chance"],
                     suggestions=values["suggestions"],
+                    used_ocr=values.get("used_ocr", False),
                 ),
             )
             self._close(entry)
@@ -271,10 +301,12 @@ class AnalysisJobs:
     def _close(self, entry: _Job) -> None:
         """Mark a job finished. Called with the lock held."""
         entry.finished_at = time.monotonic()
+        entry.expires_at = time.time() + self.ttl_seconds
         # Only the result is needed from now on, not the resume's text.
         entry.values = {}
         if entry.timer is not None:
             entry.timer.cancel()
+        self._save(entry)
 
     def _forget_old_jobs(self) -> None:
         """Drop jobs that finished more than ttl_seconds ago. Called with the lock held."""
@@ -285,18 +317,31 @@ class AnalysisJobs:
             if entry.finished_at is not None and now - entry.finished_at > self.ttl_seconds
         ]:
             del self._jobs[job_id]
+        if self._store is not None:
+            self._store.purge_expired()
 
 
-_jobs = AnalysisJobs()
+_jobs: AnalysisJobs | None = None
+_initialization_lock = threading.Lock()
 
 
 def get_jobs() -> AnalysisJobs:
     """FastAPI dependency. Tests override it with their own AnalysisJobs."""
+    global _jobs
+    with _initialization_lock:
+        if _jobs is None:
+            from app.analysis_store import AnalysisJobStore
+            from app.config import get_fernet
+            from app.database import get_engine
+
+            _jobs = AnalysisJobs(store=AnalysisJobStore(get_engine(), get_fernet()))
     return _jobs
 
 
 def _parse(values: dict, load: ResumeLoader) -> None:
-    values["data"], values["file_type"], values["text"] = load()
+    loaded = load()
+    values["data"], values["file_type"], values["text"] = loaded[:3]
+    values["used_ocr"] = loaded[3] if len(loaded) == 4 else False
 
 
 def _check_format(values: dict) -> None:

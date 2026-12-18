@@ -21,7 +21,7 @@ def sqlite_url(tmp_path, name="hirelens.db"):
 def test_there_is_one_line_of_migrations():
     heads = ScriptDirectory.from_config(alembic_config()).get_heads()
 
-    assert heads == ["0001"]
+    assert heads == ["0002"]
 
 
 def test_the_initial_migration_creates_the_users_table(tmp_path):

@@ -15,10 +15,11 @@ Then, from the repo root:
 
 ```bash
 npm install
+uv run --directory backend alembic upgrade head
 npm run dev
 ```
 
-That one command starts both apps:
+After the database migration, the development command starts both apps:
 
 - Frontend: http://localhost:5173
 - API: http://localhost:8000, with interactive docs at http://localhost:8000/docs
@@ -130,7 +131,7 @@ The frontend never handles the token: the browser sends the cookie by itself, `f
 
 Failed logins are limited (DP-62): after 5 failed attempts for one email from one IP address, or 20 from one IP address for any emails, within 15 minutes, `POST /api/auth/login` answers 429 with `{"detail": "Too many failed login attempts. Please wait 15 minutes and try again.", "code": "too_many_attempts", "retry_after": 900}` and a `Retry-After` header, even for the right password, until the oldest failure is 15 minutes old. A successful login clears that email's failures. The counts are kept in memory, so a restart clears them. Behind a reverse proxy the API must be told to trust its forwarded address, or every candidate looks like the proxy (GitHub issue #63). The details are in `backend/app/login_limits.py`.
 
-Passwords are stored only as a salted argon2id hash and are never logged or returned; accounts made before argon2id was used have a scrypt hash, which still works and is replaced with an argon2id one at the next login. Accounts are one file in `HIRELENS_ACCOUNTS_DIR` (default `backend/storage/accounts`), encrypted with the same key as the resumes (NFR-01). A session token is the account ID and a random session ID encrypted with that key, and it expires after 7 days; logged-out session IDs are kept, encrypted, until then. Without `HIRELENS_ENCRYPTION_KEY` set, a restart of the API generates a new key, which makes the accounts and sessions saved before it unreadable, so set one before a demo. The details are in `backend/app/accounts.py` and `backend/app/auth.py`.
+Passwords are stored only as a salted argon2id hash and are never logged or returned; accounts made before argon2id was used have a scrypt hash, which still works and is replaced with an argon2id one at the next login. Accounts are one file in `HIRELENS_ACCOUNTS_DIR` (default `backend/storage/accounts`), encrypted with the same key as the resumes (NFR-01). A session token is the account ID and a random session ID encrypted with that key, and it expires after 7 days; logged-out session IDs are kept, encrypted, until then. Without `HIRELENS_ENCRYPTION_KEY`, local development saves a private key in `backend/storage/.encryption.key` and reuses it across restarts. Production should supply a stable key through the environment. The details are in `backend/app/accounts.py` and `backend/app/auth.py`.
 
 ## Logging in with Google
 
@@ -144,9 +145,9 @@ To set it up, create an OAuth client ID of type "Web application" in the Google 
 
 ## The database
 
-The API has a database (DP-61) for accounts and, later, saved resumes. It is reached through [SQLAlchemy](https://www.sqlalchemy.org/), and its connection string comes from `HIRELENS_DATABASE_URL`. Without it, local development uses a SQLite file, `hirelens.db` in the storage folder (`backend/storage/` by default), so there is nothing to install. In production, point it at Postgres, for example `postgresql+psycopg://hirelens:password@host/hirelens` (add the `psycopg` driver to the backend for that).
+The API has a database for account records and temporary analysis jobs. It is reached through [SQLAlchemy](https://www.sqlalchemy.org/), and its connection string comes from `HIRELENS_DATABASE_URL`. Without it, local development uses a SQLite file, `hirelens.db` in the storage folder (`backend/storage/` by default), so there is nothing to install. In production, point it at Postgres, for example `postgresql+psycopg://hirelens:password@host/hirelens` (add the `psycopg` driver to the backend for that).
 
-So far it has one table, `users`: `id`, `email` (unique), `password_hash` and `created_at`. The models are in `backend/app/database.py`. The accounts above still live in their encrypted file; moving them into this table without losing their encryption at rest is GitHub issue #64.
+It has a `users` table (`id`, `email`, `password_hash`, `created_at`) and an `analysis_jobs` table. Job IDs, resume IDs, status and expiration timestamps are indexed metadata; job progress and result content are stored as an encrypted payload. The models are in `backend/app/database.py`. The accounts above still live in their encrypted file; moving them into this table without losing their encryption at rest is GitHub issue #64.
 
 The schema is managed with [Alembic](https://alembic.sqlalchemy.org/) migrations in `backend/migrations/`; the app never creates or changes tables by itself. Run them from `backend/` before starting the API for the first time, and again after pulling a change that adds a migration:
 
@@ -159,7 +160,7 @@ uv run alembic upgrade head --sql  # print the SQL instead of running it
 
 They run against whatever `HIRELENS_DATABASE_URL` points to. After changing a model in `backend/app/database.py`, add a migration with `uv run alembic revision --autogenerate -m "what changed"`, check the file it writes in `backend/migrations/versions/`, and commit it; a test fails if the models and the migrations disagree.
 
-The tests never touch the development database: every test run gets a SQLite file of its own in a fresh temporary folder, and every test that needs the database gets a new, empty one built by the migrations. Analyzing a resume without an account never touches the database at all, and the app starts without connecting to it, so the anonymous flow keeps working even with no database set up.
+The tests never touch the development database: every test run gets a SQLite file of its own in a fresh temporary folder, and every test that needs the database gets a new, empty one built by the migrations. The app starts without connecting to the database. Background analysis requires the migrations even for anonymous candidates, but creates no user account.
 
 ## How long the analysis takes
 
@@ -196,13 +197,15 @@ These numbers are from a development machine, not the deployed app: there isn't 
 
 `POST /api/resumes/{id}/analysis` with an optional `{"job_description": "..."}` starts the whole analysis in the background and answers at once (202) with a job. `GET /api/analyses/{job_id}` then shows how far it has got (NFR-05): a `status` (`running`, `done`, `failed` or `timed_out`), a `progress` from 0 to 100, and four `steps` (parsing, format checks, scoring, suggestions), each `pending`, `running`, `done`, `failed` or `cancelled`, with how long it took. Once the job is `done`, its `result` holds the sections, ATS score, keyword match (only with a job description), hiring chance and suggestions, exactly as the separate endpoints above return them. The resume is read once for all of them, rather than once per request.
 
-An analysis still running after 30 seconds is cancelled and comes back as `timed_out` with the error code `analysis_timeout`. A step that is already running can't be interrupted, but its result is thrown away and no later step starts. A resume with no readable text fails with `resume_unreadable`. Finished jobs are kept in memory for an hour, then forgotten. The details are in `backend/app/analysis_jobs.py` and `backend/app/analyses.py`.
+An analysis still running after 30 seconds is cancelled and comes back as `timed_out` with the error code `analysis_timeout`. A step that is already running can't be interrupted, but its result is thrown away and no later step starts. A resume with no readable text fails with `resume_unreadable`. Finished jobs are encrypted in the database for one hour, then become unavailable. Expired records are purged on the next job start/read or worker initialization. Results are also unavailable if the source resume has been removed. On backend restart, finished results remain readable; previously running jobs become failed with `analysis_interrupted` and a retry message. Run one backend process (`uvicorn --workers 1`, the default): multiple worker processes and automatic resumption are outside this implementation. The details are in `backend/app/analysis_jobs.py` and `backend/app/analyses.py`.
+
+The `/check` page now starts one background job and renders its saved result. It remembers the resume metadata, job description and job ID in tab-scoped session storage for up to one hour. Refreshing the same tab reopens that job and continues polling if it is still running; changing the resume or job description starts a new job. Resume text and scores are not copied into browser storage. Closing the tab ends this recovery shortcut; the existing results-history feature remains separate. An expired or deleted analysis asks for a new upload.
 
 Uploads over 5 MB are turned away with a 413 and a structured error, `{"detail": "The file is larger than 5 MB.", "code": "file_too_large", "max_bytes": 5242880}`; a request that says it is that large is refused before any of it is read. Every error with a `code` also has a `detail` with the message to show.
 
 ## Encryption and HTTPS (NFR-01)
 
-Resumes are encrypted at rest: `backend/app/storage.py` encrypts every file with [Fernet](https://cryptography.io/en/latest/fernet/) before it touches disk, and only ever decrypts into memory, never back to another file. The key comes from `HIRELENS_ENCRYPTION_KEY`; without it, a random key is generated for that process only, so a restart makes resumes saved before it unreadable (safe, since they're deleted automatically within 24 hours anyway - DP-29 - but set a real key before deploying). See `.env.example`.
+Resumes are encrypted at rest: `backend/app/storage.py` encrypts every file with [Fernet](https://cryptography.io/en/latest/fernet/) before it touches disk, and only ever decrypts into memory, never back to another file. The key comes from `HIRELENS_ENCRYPTION_KEY`; without it, a key is generated once and saved with owner-only permissions in the ignored storage directory. Keep that key and the database together across local restarts; production should supply the key through a secret manager. Data encrypted with an older ephemeral key cannot be recovered. See `.env.example`.
 
 Set `HIRELENS_FORCE_HTTPS=true` once the app is actually running behind a real TLS certificate (a reverse proxy, load balancer or hosting platform - DP-34 is what sets that up) to redirect plain HTTP to HTTPS and send `Strict-Transport-Security`. It's off by default so local dev keeps working over plain `http://localhost:8000`.
 
@@ -233,3 +236,18 @@ commit conventions, and required checks.
 
 The [demo deployment workflow](docs/deployment.md) is prepared but disabled until
 a hosting service and its deployment configuration are connected.
+
+## Four-feature comparison
+
+The `fix-four-feature-alternatives` branch combines these changes:
+
+- Keyword matching recognizes the programming languages C and R, including when missing from the resume. C remains distinct from C++ and C#; R remains distinct from React.
+- Section detection accepts known headings followed by an ordinary/full-width colon or a spaced hyphen, en dash or em dash. It preserves the content and does not split ordinary sentences or hyphenated words merely containing a heading word.
+- PDFs without a readable text layer can use local OCR. Text PDFs and DOCX files retain their existing extraction path. The result identifies OCR use and keeps format warnings because recovering text does not change the original scanned file.
+- Analysis results are encrypted in the database, and the same browser tab can restore them after refresh. Completed jobs survive backend restart; interrupted jobs show a retry message.
+
+OCR uses [Tesseract](https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html) with English language data. Install it with `brew install tesseract` on macOS, or `sudo apt-get install tesseract-ocr tesseract-ocr-eng` on Ubuntu. Set `HIRELENS_OCR_ENABLED=false` to disable the fallback. Without the engine, scans still get a clear request for a text PDF or DOCX; normal files continue to work.
+
+OCR runs in a separate process, with a 20-second deadline, at most five pages and four million rendered pixels per page at 150 DPI. The PDF, page images and recognized text move through memory and pipes, without plaintext temporary files. On macOS/Linux the deadline terminates the worker process group, including Tesseract. Clean English scans are the supported first scope. Mixed PDFs with some selectable text keep the text extraction path; handwriting, mixed languages and OCR on only the scanned pages are not implemented.
+
+Use the synthetic files in `test-resumes/comparison/` to compare behavior. The old `bad_09_scanned_no_text.pdf` fixture is a placeholder image containing no actual resume text, so it remains intentionally unreadable even with OCR. CI installs Tesseract and tests a real image-only resume against its known text, with at least 95% word agreement required.

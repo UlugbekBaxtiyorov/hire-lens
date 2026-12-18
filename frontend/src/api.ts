@@ -7,6 +7,34 @@ export type UploadedResume = {
   size_bytes: number
 }
 
+export type AnalysisJob = {
+  id: string
+  resume_id: string
+  status: 'running' | 'done' | 'failed' | 'timed_out'
+  progress: number
+  steps: { name: string; title: string; status: string; duration_ms: number | null }[]
+  result: {
+    used_ocr?: boolean
+    ats_score: AtsScore
+    keyword_match: KeywordMatch | null
+    hiring_chance: HiringChance
+    suggestions: Suggestions
+    sections: ResumeSections
+  } | null
+  error: { code: string; message: string } | null
+}
+
+export function startAnalysis(id: string, jobDescription: string, signal?: AbortSignal): Promise<AnalysisJob> {
+  return requestJson(`/api/resumes/${encodeURIComponent(id)}/analysis`, 'Could not start analysis. Please try again.', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_description: jobDescription }), signal,
+  })
+}
+
+export function getAnalysis(id: string, signal?: AbortSignal): Promise<AnalysisJob> {
+  return requestJson(`/api/analyses/${encodeURIComponent(id)}`, 'Could not load analysis. Please try again.', { signal })
+}
+
 export type ResumeText = {
   id: string
   text: string

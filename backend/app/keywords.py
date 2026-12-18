@@ -31,6 +31,9 @@ MAX_KEYWORDS = 30
 # .NET, Node.js and CI/CD-style hyphenated words together.
 _TOKEN = re.compile(r"\.?[a-z0-9][a-z0-9+#]*(?:[.\-][a-z0-9+#]+)*", re.IGNORECASE)
 
+# These programming languages are meaningful keywords, unlike most single letters.
+_SINGLE_LETTER_SKILLS = frozenset({"c", "r"})
+
 _STOPWORDS = frozenset(
     """
     a about above across after again against all also am an and any are as at
@@ -210,6 +213,8 @@ def _joined_key(text: str) -> str:
 
 def _is_keyword(token: str) -> bool:
     lowered = token.lower()
+    if lowered in _SINGLE_LETTER_SKILLS:
+        return True
     return (
         lowered not in _STOPWORDS
         and _key(token) not in _STOPWORD_KEYS

@@ -4,6 +4,9 @@ import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   getAtsScore,
+  startAnalysis,
+  getAnalysis,
+  ApiError,
   getResumeSections,
   getHiringChance,
   getHistory,
@@ -16,7 +19,10 @@ import {
 } from './api.ts'
 import App from './App.tsx'
 
-vi.mock('./api.ts', () => ({
+vi.mock('./api.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./api.ts')>(),
+  startAnalysis: vi.fn(),
+  getAnalysis: vi.fn(),
   uploadResume: vi.fn(),
   getAtsScore: vi.fn(),
   getResumeSections: vi.fn(),
@@ -54,6 +60,8 @@ function renderApp(path = '/') {
 
 describe('App', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
+    sessionStorage.clear()
     vi.mocked(uploadResume).mockResolvedValue(stored)
     vi.mocked(getAtsScore).mockResolvedValue({
       id: 'abc',
@@ -84,6 +92,18 @@ describe('App', () => {
     vi.mocked(getSuggestions).mockResolvedValue({ id: 'abc', suggestions: [] })
     vi.mocked(recordResults).mockResolvedValue({ history_id: 'h1', entries: [], comparison: null })
     vi.mocked(getHistory).mockResolvedValue({ history_id: 'h1', entries: [], comparison: null })
+    const completed = (description = '') => ({
+      id: 'saved-job', resume_id: stored.id, status: 'done' as const, progress: 100, steps: [], error: null,
+      result: {
+        ats_score: { id: 'abc', score: 90, max_score: 100, deductions: [] },
+        sections: { id: 'abc', sections: [], missing: [] },
+        keyword_match: description ? { id: 'abc', percentage: 0, matched: [], missing: ['Backend'], explanation: 'Missing Backend' } : null,
+        hiring_chance: { id: 'abc', percentage: 64, level: 'Medium' as const, factors: [] },
+        suggestions: { id: 'abc', suggestions: [] },
+      },
+    })
+    vi.mocked(startAnalysis).mockImplementation(async (_id, description) => completed(description))
+    vi.mocked(getAnalysis).mockResolvedValue(completed())
     localStorage.clear()
   })
 
@@ -143,13 +163,14 @@ describe('App', () => {
     await user.upload(screen.getByLabelText('Resume file'), pdf())
 
     expect(await screen.findByText('Jane Doe')).toBeInTheDocument()
-    expect(getAtsScore).toHaveBeenCalledWith('abc', expect.any(AbortSignal))
+    expect(startAnalysis).toHaveBeenCalledWith('abc', '', expect.any(AbortSignal))
+    expect(getAtsScore).not.toHaveBeenCalled()
     expect(screen.getByText(/No job description was given/)).toBeInTheDocument()
     expect(matchKeywords).not.toHaveBeenCalled()
     expect(
       await screen.findByLabelText('Medium hiring chance, 64%', {}, { timeout: 2000 }),
     ).toBeInTheDocument()
-    expect(getHiringChance).toHaveBeenCalledWith('abc', '', expect.any(AbortSignal))
+    expect(getHiringChance).not.toHaveBeenCalled()
   })
 
   it('keeps the pasted job description when another resume is uploaded', async () => {
@@ -167,7 +188,62 @@ describe('App', () => {
     expect(
       await screen.findByRole('list', { name: 'Missing keywords' }, { timeout: 2000 }),
     ).toHaveTextContent('Backend')
-    expect(matchKeywords).toHaveBeenCalledWith('abc', 'Backend developer', expect.any(AbortSignal))
+    expect(startAnalysis).toHaveBeenCalledWith('abc', 'Backend developer', expect.any(AbortSignal))
+    expect(matchKeywords).not.toHaveBeenCalled()
+  })
+
+  it('restores the same saved result after a full page remount without starting another analysis', async () => {
+    const user = userEvent.setup()
+    const first = renderApp('/check')
+    await user.click(screen.getByRole('checkbox', { name: /privacy notice/ }))
+    await user.upload(screen.getByLabelText('Resume file'), pdf())
+    expect(await screen.findByLabelText('90 out of 100')).toBeInTheDocument()
+    first.unmount()
+
+    renderApp('/check')
+    expect(await screen.findByLabelText('90 out of 100')).toBeInTheDocument()
+    expect(getAnalysis).toHaveBeenCalledWith('saved-job', expect.any(AbortSignal))
+    expect(startAnalysis).toHaveBeenCalledTimes(1)
+    expect(getAtsScore).not.toHaveBeenCalled()
+  })
+
+  it('clears expired job recovery metadata and asks for a new upload', async () => {
+    sessionStorage.setItem('hirelens-active-analysis', JSON.stringify({
+      resume: stored, jobDescription: '', jobId: 'expired', expiresAt: Date.now() + 60_000,
+    }))
+    vi.mocked(getAnalysis).mockRejectedValue(new ApiError('Not found', 404))
+    renderApp('/check')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Please upload your resume again')
+    expect(sessionStorage.getItem('hirelens-active-analysis')).toBeNull()
+    expect(startAnalysis).not.toHaveBeenCalled()
+  })
+
+  it('polls an unfinished job after refresh without resubmitting it', async () => {
+    sessionStorage.setItem('hirelens-active-analysis', JSON.stringify({
+      resume: stored, jobDescription: '', jobId: 'saved-job', expiresAt: Date.now() + 60_000,
+    }))
+    vi.mocked(getAnalysis).mockResolvedValueOnce({
+      id: 'saved-job', resume_id: stored.id, status: 'running', progress: 25,
+      steps: [{ name: 'scoring', title: 'Scoring your resume', status: 'running', duration_ms: null }],
+      result: null, error: null,
+    })
+    renderApp('/check')
+    expect(await screen.findByText('Scoring your resume…')).toBeInTheDocument()
+    expect(await screen.findByLabelText('90 out of 100')).toBeInTheDocument()
+    expect(startAnalysis).not.toHaveBeenCalled()
+  })
+
+  it('explains when a result was recovered from a scan', async () => {
+    vi.mocked(startAnalysis).mockImplementationOnce(async () => {
+      const job = await getAnalysis('fixture')
+      return { ...job, result: job.result ? { ...job.result, used_ocr: true } : null }
+    })
+    const user = userEvent.setup()
+    renderApp('/check')
+    await user.click(screen.getByRole('checkbox', { name: /privacy notice/ }))
+    await user.upload(screen.getByLabelText('Resume file'), pdf())
+    expect(await screen.findByRole('note')).toHaveTextContent('Text was recovered from a scan')
+    expect(screen.getByRole('note')).toHaveTextContent('Check the text preview')
   })
 
   it('blocks the upload until the privacy notice is accepted (DP-30)', async () => {

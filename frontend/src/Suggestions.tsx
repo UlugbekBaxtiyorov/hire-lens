@@ -13,12 +13,16 @@ type SuggestState =
 type Props = {
   resume: UploadedResume
   jobDescription: string
+  result?: import('./api.ts').Suggestions
 }
 
-export function Suggestions({ resume, jobDescription }: Props) {
-  const [state, setState] = useState<SuggestState>({ status: 'loading' })
+export function Suggestions({ resume, jobDescription, result: savedResult }: Props) {
+  const [loadedState, setState] = useState<SuggestState>({ status: 'loading' })
+
+  const state: SuggestState = savedResult ? { status: 'done', suggestions: savedResult.suggestions } : loadedState
 
   useEffect(() => {
+    if (savedResult !== undefined) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       setState({ status: 'loading' })
@@ -38,7 +42,7 @@ export function Suggestions({ resume, jobDescription }: Props) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [resume.id, jobDescription])
+  }, [resume.id, jobDescription, savedResult])
 
   return (
     <section className="suggestions" aria-labelledby="suggestions-title">

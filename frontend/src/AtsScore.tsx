@@ -7,10 +7,13 @@ type ScoreState =
   | { status: 'done'; result: Score }
   | { status: 'error'; message: string }
 
-export function AtsScore({ resume }: { resume: UploadedResume }) {
-  const [state, setState] = useState<ScoreState>({ status: 'loading' })
+export function AtsScore({ resume, result: savedResult }: { resume: UploadedResume; result?: Score }) {
+  const [loadedState, setState] = useState<ScoreState>({ status: 'loading' })
+
+  const state: ScoreState = savedResult ? { status: 'done', result: savedResult } : loadedState
 
   useEffect(() => {
+    if (savedResult) return
     const controller = new AbortController()
     getAtsScore(resume.id, controller.signal).then(
       (result) => setState({ status: 'done', result }),
@@ -22,7 +25,7 @@ export function AtsScore({ resume }: { resume: UploadedResume }) {
       },
     )
     return () => controller.abort()
-  }, [resume.id])
+  }, [resume.id, savedResult])
 
   return (
     <section className="ats-score" aria-labelledby="ats-score-title">

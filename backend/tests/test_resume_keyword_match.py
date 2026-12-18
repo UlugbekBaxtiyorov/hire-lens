@@ -47,6 +47,24 @@ def test_a_job_description_without_keywords_matches_nothing(client, tmp_path):
     assert "couldn't find any" in body["explanation"]
 
 
+def test_single_letter_skills_are_included_in_the_api_result(client, tmp_path):
+    resume_id = upload_docx(client, tmp_path, ["Skills", "C, Python"])
+
+    response = client.post(
+        f"/api/resumes/{resume_id}/keyword-match",
+        json={"job_description": "C, R and Python"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": resume_id,
+        "percentage": 67,
+        "matched": ["C", "Python"],
+        "missing": ["R"],
+        "explanation": "2 of the 3 keywords in the job description were found in your resume.",
+    }
+
+
 def test_a_blank_job_description_is_rejected(client, tmp_path):
     resume_id = upload_docx(client, tmp_path, RESUME)
 

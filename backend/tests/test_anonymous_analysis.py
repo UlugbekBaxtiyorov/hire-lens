@@ -1,10 +1,13 @@
-"""Analyzing a resume needs no account and no database row (DP-61)."""
+"""Anonymous analysis persists a job without requiring an account."""
 
 import time
 
 from docx import Document
 
-from app import database
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.database import AnalysisJobRecord, User
 
 RESUME = [
     "Jane Doe",
@@ -21,11 +24,7 @@ RESUME = [
 ]
 
 
-def test_the_whole_analysis_works_without_a_database(client, tmp_path, monkeypatch):
-    def no_database():
-        raise AssertionError("the anonymous analyze flow used the database")
-
-    monkeypatch.setattr(database, "get_engine", no_database)
+def test_anonymous_analysis_persists_a_job_without_an_account(client, tmp_path, db_engine):
     path = tmp_path / "resume.docx"
     document = Document()
     for line in RESUME:
@@ -47,3 +46,6 @@ def test_the_whole_analysis_works_without_a_database(client, tmp_path, monkeypat
     assert body["status"] == "done"
     assert body["result"]["ats_score"]["score"] > 0
     assert client.get(f"/api/resumes/{resume_id}/sections").status_code == 200
+    with Session(db_engine) as session:
+        assert session.get(AnalysisJobRecord, job_id).status == "done"
+        assert session.scalars(select(User)).all() == []

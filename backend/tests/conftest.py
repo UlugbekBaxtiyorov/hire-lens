@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.accounts import AccountStore, get_accounts
 from app.analysis_jobs import AnalysisJobs, get_jobs
+from app.analysis_store import AnalysisJobStore
 from app.database import make_engine, upgrade_database
 from app.history import AnalysisHistory, get_history
 from app.login_limits import LoginLimiter, get_login_limiter
@@ -53,8 +54,8 @@ def db_session(db_engine):
 
 
 @pytest.fixture
-def jobs():
-    jobs = AnalysisJobs()
+def jobs(db_engine, storage):
+    jobs = AnalysisJobs(store=AnalysisJobStore(db_engine, storage._fernet))
     yield jobs
     jobs.shutdown()
 

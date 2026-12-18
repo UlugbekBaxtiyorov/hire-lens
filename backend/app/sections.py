@@ -118,6 +118,7 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
 _PHONE = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
 _PROFILE_LINK = re.compile(r"\b(linkedin\.com|github\.com)/", re.IGNORECASE)
 _PHONE_DIGITS = 9
+_INLINE_SEPARATOR = re.compile(r"[:：]|\s+[-–—]\s+")
 
 
 @dataclass(frozen=True)
@@ -185,15 +186,14 @@ def _match_heading(line: str) -> tuple[str | None, str, str] | None:
     """Return (section name, heading, text after it) if the line is a heading.
 
     The section name is None for headings of sections HireLens does not report.
-    A heading may be followed by a colon and the section's first line, as in
-    "Skills: Python, SQL".
+    A known heading may be followed by a colon (including full-width) or a
+    spaced dash and its first entry, as in "Skills — Python, SQL".
     """
     stripped = line.strip().lstrip("•●▪■-–—*#|").strip()
-    heading, colon, rest = stripped.partition(":")
+    parts = _INLINE_SEPARATOR.split(stripped, maxsplit=1)
+    heading, rest = parts[0], parts[1] if len(parts) == 2 else ""
     key = _normalize(heading)
     if key not in _SECTION_BY_HEADING:
-        return None
-    if rest.strip() and not colon:
         return None
     return _SECTION_BY_HEADING[key], heading.strip(), rest.strip()
 

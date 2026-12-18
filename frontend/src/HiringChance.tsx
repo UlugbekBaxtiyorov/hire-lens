@@ -21,12 +21,16 @@ type ChanceState =
 type Props = {
   resume: UploadedResume
   jobDescription: string
+  result?: Chance
 }
 
-export function HiringChance({ resume, jobDescription }: Props) {
-  const [state, setState] = useState<ChanceState>({ status: 'loading' })
+export function HiringChance({ resume, jobDescription, result: savedResult }: Props) {
+  const [loadedState, setState] = useState<ChanceState>({ status: 'loading' })
+
+  const state: ChanceState = savedResult ? { status: 'done', result: savedResult } : loadedState
 
   useEffect(() => {
+    if (savedResult !== undefined) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       setState({ status: 'loading' })
@@ -46,7 +50,7 @@ export function HiringChance({ resume, jobDescription }: Props) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [resume.id, jobDescription])
+  }, [resume.id, jobDescription, savedResult])
 
   return (
     <section className="hiring-chance" aria-labelledby="hiring-chance-title">

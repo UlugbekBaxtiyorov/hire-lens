@@ -3,9 +3,8 @@
 The connection string comes from HIRELENS_DATABASE_URL (see app.config), so
 the same code runs on a SQLite file in development and tests and on
 Postgres in production. Nothing here runs at import time or when the app
-starts: the engine is made the first time a request asks for a session, so
-the anonymous analyze flow, which never touches the database, keeps working
-even with no database at all.
+starts: the engine is made on first use. Background analysis jobs use the
+database even for anonymous candidates; account creation is not required.
 
 The tables are defined below as SQLAlchemy models. Their schema is created
 and changed by the Alembic migrations in backend/migrations, never by the
@@ -18,7 +17,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-from sqlalchemy import DateTime, Engine, String, create_engine, event
+from sqlalchemy import DateTime, Engine, Float, LargeBinary, String, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -55,6 +54,18 @@ class User(Base):
     # A salted hash (see app.accounts.hash_password), never the password itself.
     password_hash: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class AnalysisJobRecord(Base):
+    """Temporary job snapshots; all result content is encrypted."""
+
+    __tablename__ = "analysis_jobs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    resume_id: Mapped[str] = mapped_column(String(32), index=True)
+    status: Mapped[str] = mapped_column(String(16))
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
+    payload: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 def make_engine(url: str) -> Engine:
